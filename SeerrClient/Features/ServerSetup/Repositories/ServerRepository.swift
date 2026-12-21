@@ -179,24 +179,19 @@ public struct ServerRepository {
             endpoints.status,
             timeout: SeerrAPIClient.defaultTimeout
         )
-        var backendType = detectBackendType(from: status)
 
         // Step 2: Query /settings/public — auth methods and application title.
         let publicSettings: ServerDetectionPublicSettings = try await client.get(
             endpoints.settingsPublic
         )
 
-        // Refine backend type using mediaServerType from public settings.
-        // Jellyseerr version strings are plain semver (e.g. "1.9.2") so the
-        // string-based detection above may fall back to .overseerr. Use the
-        // mediaServerType field to correct this: only Jellyseerr/Emby forks
-        // expose mediaServerType 2 (Jellyfin) or 3 (Emby); Overseerr always
-        // uses Plex (1) and predates this field.
+        // Backend product: explicit name first, then mediaServerType + major
+        // version (see ServerRepository.resolveBackendType).
+        let backendType = Self.resolveBackendType(
+            status: status,
+            mediaServerType: publicSettings.mediaServerType
+        )
         let detectedMediaServerKind = mediaServerKind(from: publicSettings.mediaServerType)
-        if backendType == .overseerr,
-           detectedMediaServerKind == .jellyfin || detectedMediaServerKind == .emby {
-            backendType = .jellyseerr
-        }
 
         let normalizedSettings = PublicSettingsNormalized(
             initialized: publicSettings.initialized ?? true,
@@ -233,27 +228,35 @@ public struct ServerRepository {
         )
     }
 
-    /// Infers the backend type from the server status response.
+    /// Resolves the backend product, following
+    /// `docs/research/backend-compatibility.md`.
     ///
-    /// Jellyseerr self-identifies by including `"jellyseerr"` in its version
-    /// string or commit tag. Seerr (the fork) does the same with `"seerr"`.
-    /// Anything else is treated as Overseerr.
+    /// 1. An explicit product name in the version or commit tag wins
+    ///    (`jellyseerr`, `overseerr`, then `seerr`).
+    /// 2. Otherwise `mediaServerType` in `/settings/public` marks the
+    ///    Jellyseerr/Seerr line (Overseerr never sends it). Seerr is v3+ and
+    ///    reports a bare version such as `"3.3.0"`; anything older is Jellyseerr.
+    /// 3. With neither, the server is Overseerr.
     ///
-    /// - Parameter status: The decoded `ServerStatus`.
+    /// Example:
+    /// ```swift
+    /// ServerRepository.resolveBackendType(status: status, mediaServerType: 2) // .seerr for "3.3.0"
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - status: The decoded `GET /status` response.
+    ///   - mediaServerType: `mediaServerType` from `GET /settings/public`, if present.
     /// - Returns: The best matching `BackendType`.
-    private func detectBackendType(from status: ServerStatus) -> BackendType {
-        let version  = status.version.lowercased()
-        let tag      = (status.commitTag ?? "").lowercased()
-        let combined = version + " " + tag
-
-        if combined.contains("jellyseerr") {
-            return .jellyseerr
-        } else if combined.contains("seerr") && !combined.contains("over") {
-            // "seerr" substring but NOT "overseerr"
-            return .seerr
-        } else {
-            return .overseerr
-        }
+    static func resolveBackendType(status: ServerStatus, mediaServerType: Int?) -> BackendType {
+        let combined = (status.version + " " + (status.commitTag ?? "")).lowercased()
+        if combined.contains("jellyseerr") { return .jellyseerr }
+        if combined.contains("overseerr") { return .overseerr }
+        if combined.contains("seerr") { return .seerr }
+        guard mediaServerType != nil else { return .overseerr }
+        let trimmed = status.version.trimmingCharacters(in: .whitespaces).lowercased()
+        let digits = (trimmed.hasPrefix("v") ? trimmed.dropFirst() : Substring(trimmed)).prefix(while: \.isNumber)
+        if let major = Int(digits), major >= 3 { return .seerr }
+        return .jellyseerr
     }
 
     /// Maps the backend's integer media-server type into a stable client enum.
