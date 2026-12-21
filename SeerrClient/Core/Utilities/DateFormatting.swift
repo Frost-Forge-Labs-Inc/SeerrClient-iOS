@@ -123,8 +123,41 @@ public extension SeerrDateFormatter {
     /// - Parameter string: An ISO 8601 or `YYYY-MM-DD` string from the API.
     /// - Returns: A formatted display string, or `"Unknown"` if parsing fails.
     static func displayDate(_ string: String?) -> String {
-        guard let date = parseAPIDate(string) else { return "Unknown" }
-        return mediumDate.string(from: date)
+        displayDate(string, timeZone: .current, locale: .current)
+    }
+
+    /// Formats a raw API date string with an explicit time zone and locale.
+    ///
+    /// A date-only `YYYY-MM-DD` value (TMDB `airDate`, `releaseDate`) is a calendar
+    /// day, so it is shown as that day in every time zone. Timestamps are shown in
+    /// `timeZone`.
+    ///
+    /// ```swift
+    /// SeerrDateFormatter.displayDate("2011-04-17", timeZone: TimeZone(identifier: "America/Toronto")!, locale: Locale(identifier: "en_US"))
+    /// // → "Apr 17, 2011"
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - string: An ISO 8601 or `YYYY-MM-DD` string from the API.
+    ///   - timeZone: The zone timestamps are shown in. Ignored for date-only values.
+    ///   - locale: The display locale.
+    /// - Returns: A medium-style date, or `"Unknown"` if parsing fails.
+    static func displayDate(_ string: String?, timeZone: TimeZone, locale: Locale) -> String {
+        guard let string, !string.isEmpty else { return "Unknown" }
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        f.locale = locale
+        if let date = iso8601.date(from: string) ?? iso8601NoFractional.date(from: string) {
+            f.timeZone = timeZone
+            return f.string(from: date)
+        }
+        if let day = dateOnly.date(from: string) {
+            // dateOnly parses at UTC midnight; format in UTC so the calendar day is unchanged.
+            f.timeZone = dateOnly.timeZone
+            return f.string(from: day)
+        }
+        return "Unknown"
     }
 
     /// Extracts the year from a raw API date string.

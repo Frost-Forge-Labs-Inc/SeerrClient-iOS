@@ -215,3 +215,29 @@ final class SeerrModelsTests: XCTestCase {
         XCTAssertEqual(try decode("unknown"), .unknown)
     }
 }
+
+// MARK: - Air date display (DEC-2026-11-29-AIRDATE)
+
+/// TMDB air dates (`YYYY-MM-DD`) are calendar days. West of UTC they must not show the day before.
+final class SeerrDateFormatterDisplayDateTests: XCTestCase {
+    private let us = Locale(identifier: "en_US")
+
+    func testDateOnlyKeepsItsCalendarDayInEveryTimeZone() {
+        for id in ["America/Toronto", "America/Los_Angeles", "UTC", "Asia/Kolkata", "Pacific/Kiritimati"] {
+            let zone = TimeZone(identifier: id)!
+            XCTAssertEqual(SeerrDateFormatter.displayDate("2011-04-17", timeZone: zone, locale: us), "Apr 17, 2011", id)
+        }
+    }
+
+    func testTimestampsStillUseTheDeviceTimeZone() {
+        let toronto = TimeZone(identifier: "America/Toronto")!
+        XCTAssertEqual(SeerrDateFormatter.displayDate("2011-04-17T02:00:00Z", timeZone: toronto, locale: us), "Apr 16, 2011")
+        XCTAssertEqual(SeerrDateFormatter.displayDate("2011-04-17T02:00:00.000Z", timeZone: TimeZone(identifier: "UTC")!, locale: us), "Apr 17, 2011")
+    }
+
+    func testMissingOrBadValuesAreUnknown() {
+        XCTAssertEqual(SeerrDateFormatter.displayDate(nil), "Unknown")
+        XCTAssertEqual(SeerrDateFormatter.displayDate(""), "Unknown")
+        XCTAssertEqual(SeerrDateFormatter.displayDate("not-a-date"), "Unknown")
+    }
+}
