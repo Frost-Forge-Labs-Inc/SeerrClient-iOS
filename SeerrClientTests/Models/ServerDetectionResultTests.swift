@@ -176,4 +176,34 @@ final class ServerDetectionResultTests: XCTestCase {
 
         XCTAssertEqual(result.applicationTitle, "My Seerr")
     }
+
+    // MARK: - Backend product detection (backend-compatibility.md)
+
+    private func status(_ version: String, _ tag: String? = nil) -> ServerStatus {
+        ServerStatus(version: version, commitTag: tag, updateAvailable: nil, commitsBehind: nil, restartRequired: nil)
+    }
+
+    /// Seerr 3.x reports a bare version ("3.3.0"); mediaServerType marks the
+    /// Jellyseerr/Seerr line, which Overseerr never sends.
+    func test_resolveBackendType_seerr3BareVersionWithMediaServerType_isSeerr() {
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("3.3.0", "local"), mediaServerType: 2), .seerr)
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("v3.0.1"), mediaServerType: 1), .seerr)
+    }
+
+    func test_resolveBackendType_belowV3WithMediaServerType_isJellyseerr() {
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("2.7.3"), mediaServerType: 2), .jellyseerr)
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("2.7.3"), mediaServerType: 1), .jellyseerr)
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("develop-abc"), mediaServerType: 3), .jellyseerr)
+    }
+
+    func test_resolveBackendType_noMediaServerType_isOverseerr() {
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("1.34.0"), mediaServerType: nil), .overseerr)
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("3.1.0"), mediaServerType: nil), .overseerr)
+    }
+
+    func test_resolveBackendType_explicitProductNameWins() {
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("1.0", "jellyseerr"), mediaServerType: nil), .jellyseerr)
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("1.0", "overseerr-demo"), mediaServerType: 1), .overseerr)
+        XCTAssertEqual(ServerRepository.resolveBackendType(status: status("seerr"), mediaServerType: nil), .seerr)
+    }
 }
