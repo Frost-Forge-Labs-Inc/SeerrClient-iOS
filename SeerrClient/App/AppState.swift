@@ -171,7 +171,11 @@ final class AppState {
         do {
             result = try await serverDetector(server)
         } catch {
-            AppLogger.warning("AppState: server redetection failed for id=\(expectedServerID); keeping stored capabilities")
+            // Switching servers cancels the probe; that is not a failure worth logging.
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            AppLogger.warning(
+                "AppState: server redetection failed for id=\(expectedServerID) (\(type(of: error))); keeping stored capabilities"
+            )
             return
         }
 
@@ -271,6 +275,7 @@ final class AppState {
     /// selection can still restore a remembered session if one exists.
     func returnToServerList() {
         serverRedetectionTask?.cancel()
+        serverRedetectionTask = nil
         activeServer = nil
         activeServerCapabilities = nil
         currentUser = nil
