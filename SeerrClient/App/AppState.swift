@@ -25,8 +25,11 @@ final class AppState {
     /// The currently active server configuration. `nil` means no server is selected.
     var activeServer: ServerConfiguration?
 
-    /// The API client configured for `activeServer`. Rebuilt whenever `activeServer` changes.
+    /// The API client configured for `activeServer`. Rebuilt when a server is selected.
     private(set) var apiClient: SeerrAPIClient?
+
+    /// Background capability refresh for the selected saved server.
+    @ObservationIgnored private(set) var serverRedetectionTask: Task<Void, Never>?
 
     // MARK: - Authentication
 
@@ -87,13 +90,22 @@ final class AppState {
 
     // MARK: - Dependencies
 
+    /// Detects a server's current backend and public capabilities.
+    typealias ServerDetector = @MainActor (ServerConfiguration) async throws -> ServerDetectionResult
+
     /// Reference to the shared server store, needed for TOFU cert persistence.
     private let serverStore: ServerStore
 
+    /// Injectable detection operation used when connecting to a saved server.
+    private let serverDetector: ServerDetector
+
     // MARK: - Init
 
-    init(serverStore: ServerStore) {
+    init(serverStore: ServerStore, serverDetector: ServerDetector? = nil) {
         self.serverStore = serverStore
+        self.serverDetector = serverDetector ?? { server in
+            try await ServerRepository(baseURL: server.baseURL, serverStore: serverStore).detectServer()
+        }
     }
 
     // MARK: - Actions
@@ -101,16 +113,22 @@ final class AppState {
     /// Sets a new active server and instantiates a matching `SeerrAPIClient`.
     ///
     /// Call this after the user picks or adds a server from the server list.
+    /// Saved servers connect immediately with stored capabilities, then refresh
+    /// them in the background. Explicit capabilities skip that refresh.
     /// - Parameters:
     ///   - server: The `ServerConfiguration` to make active.
     ///   - capabilities: Optional detected capabilities. If omitted, a
     ///     best-effort snapshot is resolved from the saved server entry.
     func selectServer(_ server: ServerConfiguration, capabilities: ServerCapabilities? = nil) {
+        serverRedetectionTask?.cancel()
+        serverRedetectionTask = nil
         let resolvedCapabilities = capabilities ?? server.resolvedCapabilities
 
         var selectedServer = server
-        if selectedServer.capabilities != resolvedCapabilities
+        if selectedServer.backendType != resolvedCapabilities.backendType
+            || selectedServer.capabilities != resolvedCapabilities
             || selectedServer.availableAuthMethods != resolvedCapabilities.availableAuthMethods {
+            selectedServer.backendType = resolvedCapabilities.backendType
             selectedServer.capabilities = resolvedCapabilities
             selectedServer.availableAuthMethods = resolvedCapabilities.availableAuthMethods
             if serverStore.servers.contains(where: { $0.id == selectedServer.id }) {
@@ -128,6 +146,60 @@ final class AppState {
         serverStore.setDefault(id: selectedServer.id)
         AppLogger.info(
             "AppState: active server set to '\(selectedServer.displayName)' (\(selectedServer.baseURL))"
+        )
+
+        if capabilities == nil {
+            serverRedetectionTask = Task { [weak self] in
+                await self?.redetectActiveServer(expectedServerID: selectedServer.id)
+            }
+        }
+    }
+
+    /// Refreshes the active saved server's backend and capability snapshot.
+    ///
+    /// Detection failures leave stored values in use. Cancelled results and
+    /// results for a server that is no longer active are discarded. Successful
+    /// changes preserve the active session and merge only detection fields into
+    /// the latest saved record, retaining metadata written during detection.
+    ///
+    /// - Parameter expectedServerID: The server selected when the refresh began.
+    func redetectActiveServer(expectedServerID: UUID) async {
+        guard !Task.isCancelled,
+              let server = activeServer, server.id == expectedServerID else { return }
+
+        let result: ServerDetectionResult
+        do {
+            result = try await serverDetector(server)
+        } catch {
+            // Switching servers cancels the probe; that is not a failure worth logging.
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            AppLogger.warning(
+                "AppState: server redetection failed for id=\(expectedServerID) (\(type(of: error))); keeping stored capabilities"
+            )
+            return
+        }
+
+        guard !Task.isCancelled,
+              var updatedServer = activeServer, updatedServer.id == expectedServerID else { return }
+        guard result.capabilities != activeServerCapabilities
+            || result.backendType != updatedServer.backendType else { return }
+
+        let previousBackend = updatedServer.backendType
+        updatedServer.backendType = result.backendType
+        updatedServer.capabilities = result.capabilities
+        updatedServer.availableAuthMethods = result.capabilities.availableAuthMethods
+        activeServer = updatedServer
+        activeServerCapabilities = result.capabilities
+
+        if var savedServer = serverStore.servers.first(where: { $0.id == expectedServerID }) {
+            savedServer.backendType = result.backendType
+            savedServer.capabilities = result.capabilities
+            savedServer.availableAuthMethods = result.capabilities.availableAuthMethods
+            serverStore.update(savedServer)
+        }
+
+        AppLogger.info(
+            "AppState: redetected server id=\(expectedServerID): \(previousBackend.rawValue) -> \(result.backendType.rawValue)"
         )
     }
 
@@ -202,6 +274,8 @@ final class AppState {
     /// Use this for explicit server/account switching flows. The next server
     /// selection can still restore a remembered session if one exists.
     func returnToServerList() {
+        serverRedetectionTask?.cancel()
+        serverRedetectionTask = nil
         activeServer = nil
         activeServerCapabilities = nil
         currentUser = nil
